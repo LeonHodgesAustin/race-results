@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- rt-fingerprint: e828c9588f655544 -->
+<!-- rt-fingerprint: 2c2aff3f765238e1 -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -166,6 +166,19 @@ main.nomap #mapPane { display: none; }
 .lossrow .lb i { display: block; height: 100%; border-radius: 3px; }
 .lossrow .lv { font-family: var(--font-mono); font-size: 12.5px; text-align: right; white-space: nowrap; }
 details.card > summary { cursor: pointer; margin-bottom: 8px; }
+/* Minimizable cards (newview_app.js applyCardState): a chevron on the title, and a
+   minimized card shows only its title on the --subtle background. */
+.card.collapsible > h3, details.card > summary { cursor: pointer; position: relative; padding-left: 18px; user-select: none; list-style: none; }
+details.card > summary::-webkit-details-marker { display: none; }
+.card.collapsible > h3::before, details.card > summary::before { content: ''; position: absolute; left: 3px; top: 50%; width: 6px; height: 6px; border-right: 2px solid var(--text-3); border-bottom: 2px solid var(--text-3); transform: translateY(-75%) rotate(45deg); transition: transform .15s; }
+.card.is-min > h3::before, details.card:not([open]) > summary::before { transform: translateY(-50%) rotate(-45deg); }
+.card.is-min, details.card:not([open]) { background: var(--subtle); background: color-mix(in srgb, var(--surface), var(--text-2) 9%); }
+.card.is-min > :not(h3) { display: none; }
+.card.is-min > h3 { margin-bottom: 0; }
+.card.collapsible > h3:hover, details.card > summary:hover { color: var(--text); }
+.card.collapsible > h3:focus-visible, details.card > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.spec-size { font-weight: 400; color: var(--text-3); }
+details.spec-card[open] .spec-size { display: none; }
 /* the map's controls sit in a strip under the map, so they never cover the track */
 #mapbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); background: var(--surface); }
 #mapbar .seg button, .seg-btn, #layers .seg button { min-height: 36px; padding: 6px 12px; }
@@ -910,7 +923,50 @@ function toggleLap(i) {
 // ---- panes ----
 var charts = [];
 function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
-function renderPanes() {
+// Every card with a title row can be minimized by clicking (or Enter on) its title
+// (Leon, 2026-11-28). A minimized card keeps only its title, on the --subtle
+// background, so it reads as folded away. The state lives in S.cmin for the visit,
+// keyed by section + title (data-ck overrides); a card with data-min="1" starts
+// minimized (the Vibration levels cards). Spectrum & orders stays a <details>, styled
+// to match, because opening it is what fetches its data.
+function cardKey(c, h) { return S.sec + ':' + (c.dataset.ck || (h.firstChild ? h.firstChild.textContent : h.textContent)).trim(); }
+function setCardMin(c, min) {
+  var h = c.firstElementChild;
+  c.classList.toggle('is-min', min);
+  h.setAttribute('aria-expanded', String(!min));
+  h.title = min ? 'Show this card' : 'Minimize this card';
+}
+function toggleCard(c) {
+  var min = !c.classList.contains('is-min');
+  S.cmin = S.cmin || {}; S.cmin[cardKey(c, c.firstElementChild)] = min;
+  setCardMin(c, min);
+  if (!min) redraw();   // charts inside were not drawn while hidden
+}
+function applyCardState(p) {
+  S.cmin = S.cmin || {};
+  p.querySelectorAll('.card').forEach(function (c) {
+    var h = c.firstElementChild;
+    if (!h || h.tagName !== 'H3') return;
+    var k = cardKey(c, h);
+    c.classList.add('collapsible');
+    h.tabIndex = 0; h.setAttribute('role', 'button');
+    setCardMin(c, k in S.cmin ? S.cmin[k] : c.dataset.min === '1');
+  });
+  if (p._cardsWired) return;
+  p._cardsWired = true;
+  var hit = function (e) {
+    if (e.target.closest('button, a, input, select, label, textarea')) return null;
+    var h = e.target.closest('.card.collapsible > h3');
+    return h && p.contains(h) ? h.parentNode : null;
+  };
+  p.addEventListener('click', function (e) { var c = hit(e); if (c) toggleCard(c); });
+  p.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var c = hit(e); if (c && e.target === c.firstElementChild) { e.preventDefault(); toggleCard(c); }
+  });
+}
+function renderPanes() { renderPanesBody(); applyCardState(document.getElementById('panes')); }
+function renderPanesBody() {
   if (S.sec !== 'data') { gedit.on = false; gedit.add = null; gedit.pend = null; gedit.drag = null; }
   var sec = SECTIONS.filter(function (s) { return s.id === S.sec; })[0];
   document.getElementById('main').className = sec.map ? '' : 'nomap';
@@ -952,9 +1008,8 @@ function renderPanes() {
     p.appendChild(c);
     charts.push({ key: k, cv: cv }); wireChart(cv);
   });
-  if (sec.id === 'car') renderSpectra(p);
   if (sec.charts.indexOf('yaw') >= 0) renderRotation(p);
-  if (sec.id === 'car') { renderIdle(p); renderVibration(p); }
+  if (sec.id === 'car') { renderIdle(p); renderSpectra(p); renderVibration(p); }
 }
 // Laps table: sort by any column (click a header; again reverses it) and filter which laps it lists.
 // Kept in S for the visit, so switching sections and back keeps them.
@@ -1108,7 +1163,7 @@ function renderCornersTable(p) {
   c2.querySelectorAll('#cmetric button').forEach(function (b) { b.onclick = function () { S.cmetric = b.dataset.m; var top = p.scrollTop; renderPanes(); p.scrollTop = top; redraw(); }; });
   p.appendChild(c2);
   // 3. every segment of the lap: straights and corners, summing to the lap time
-  var c3 = el('details', 'card scroll-x');
+  var c3 = el('div', 'card scroll-x');
   var names = [], rng = [];
   cs.forEach(function (c, i) {
     var prev = i ? cs[i - 1] : null, sp = cornerSpan(c);
@@ -1116,7 +1171,7 @@ function renderCornersTable(p) {
     names.push(c.name); rng.push([sp[0], sp[1], i]);
   });
   if (cs.length) { names.push(cs[cs.length - 1].name + ' → finish'); rng.push([cornerSpan(cs[cs.length - 1])[1], (N - 1) * STEP, null]); }
-  var sh = '<summary><b>Segment times</b> (straights and corners)</summary><table>' + head('Segment');
+  var sh = '<h3><span>Segment times (straights and corners)</span></h3><table>' + head('Segment');
   names.forEach(function (nm, si) {
     var vals = segs.map(function (s) { return s ? s[si] : null; }), best = bestOf(vals, 'min');
     sh += '<tr class="click" data-s="' + si + '"><td>' + nm + '</td>' + vals.map(function (v) { return '<td class="num ' + (v != null && v === best ? 'g' : '') + '">' + (v != null ? v.toFixed(3) : '') + '</td>'; }).join('') + '</tr>';
@@ -1729,6 +1784,7 @@ function renderVibration(p) {
   if (!rows.length) return;
   rows.forEach(function (s) {
     var V = s.vibration, c = el('div', 'card scroll-x');
+    c.dataset.min = '1';   // one card per session: folded until opened
     var ref = V.reference === 'frozen' ? 'this mount\'s frozen baseline (' + V.ref_n + ' sessions)' :
       V.reference === 'causal' ? 'the ' + V.ref_n + ' earlier session' + (V.ref_n === 1 ? '' : 's') + ' on this mount' : null;
     var hasSp = !!(s.spectra || LAPS.some(function (l) { return l.session_idx === s.idx && hasSpec(l); }));
@@ -1976,7 +2032,7 @@ function renderSpectra(p) {
   dt.id = 'specCard';
   dt.open = !!S.spec;
   dt.innerHTML =
-    '<summary><span>Spectrum &amp; orders</span><span class="hint" id="speclap"></span></summary>' +
+    '<summary><span>Spectrum &amp; orders <span class="spec-size">· opens on click, about 0.4 MB a lap</span></span><span class="hint" id="speclap"></span></summary>' +
     '<div class="spec-bar"><span class="seg" id="specview">' +
       '<button type="button" data-v="hz">Hz</button>' +
       '<button type="button" data-v="eng">Engine orders</button>' +
