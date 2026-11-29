@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- rt-fingerprint: a5f6900cc326ebb9 -->
+<!-- rt-fingerprint: 57275de613a8044e -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -264,6 +264,11 @@ details.spec-card[open] > summary { margin-bottom: 8px; }
 .spec-read { font-family: var(--font-mono); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-2); min-height: 1.6em; margin: 2px 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .spec-key { font-size: 11.5px; color: var(--text-2); display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; }
 .spec-key .sw { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 4px; }
+
+/* weather strip above the Laps table */
+.wx-strip { margin: 0 0 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); font-size: 13px; line-height: 1.5; }
+.wx-strip b { font-weight: 600; margin-right: 4px; }
+.wx-strip .hint { margin-top: 2px; font-size: 12px; }
 
 </style>
 </head>
@@ -1149,7 +1154,16 @@ function renderLaps(p) {
     renderPanes(); }; });
   p.appendChild(el('p', 'hint', 'Tap laps here or in the tray to choose what the other sections show. Tap a column heading to sort by it. Purple is best of any lap.'));
   var ws = S.ses != null ? D.sessions[S.ses] : (D.sessions.length === 1 ? D.sessions[0] : null);
-  if (ws && ws.weather) p.appendChild(el('p', 'hint', 'Weather: ' + fmtWeatherLine(ws.weather)));
+  // Weather for the laps on show (Leon, 2026-11-29: it was hard to find on Data & setup).
+  // One session in scope: its line. Several: one line each, so a hot or windy run is easy to spot.
+  var wxs = (ws ? [ws] : (D.sessions || [])).filter(function (s) { return s.weather; });
+  if (wxs.length) {
+    var wx = el('div', 'wx-strip');
+    wx.innerHTML = wxs.map(function (s) {
+      return '<div title="' + escHtml(s.label) + '"><b>' + (wxs.length > 1 ? 'S' + (s.idx + 1) : 'Weather') + '</b> ' + fmtWeatherLine(s.weather, wxs.length > 1) + '</div>'; }).join('') +
+      '<div class="hint">More on Data &amp; setup → Weather.</div>';
+    p.appendChild(wx);
+  }
   if (LAPS.some(function (l, i) { return isShown(i) && isOut(i); })) p.appendChild(el('p', 'hint', 'Laps marked slow (over 107% of their session\'s best) or excluded are probably not race laps: an out-lap, a spin, a caution. They stay here to look at, and never count as a best.'));
   if (custom && LAPS.some(function (l) { return l.file && !l.loaded; })) p.appendChild(el('p', 'hint', 'Your edited gates are applied to the laps you have opened. Other laps still show the configured gates\' times until you select them.'));
   p.appendChild(c);
@@ -1402,6 +1416,7 @@ function gateMove(e) {
 function gateUp() { if (!gedit.drag) return; gedit.drag = null; normGates(); gatesChanged(true); renderPanes(); redraw(); }
 function renderGates(p) {
   var c = el('div', 'card'), G = GT();
+  if (!gedit.on) c.dataset.min = '1';   // long editor, rarely needed: folded until opened
   c.innerHTML = '<h3>Gates</h3><p class="hint" style="margin:0 0 8px">Sector and corner gates for this track. Edits stay in this browser and never change config.toml; export them to paste there.' + (custom ? ' <b>Showing your edited set.</b>' : '') + '</p>';
   var bar = el('div', null); bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px';
   function btn(label, fn, on) { var b = el('button', 'btn' + (on ? ' on' : ''), label); b.onclick = fn; bar.appendChild(b); return b; }
@@ -1455,11 +1470,11 @@ function drawGates(g, z) {
 function renderData(p) {
   var rl = LAPS.findIndex(function (l) { return l.n === D.reference_lap; });
   if (rl >= 0 && !LAPS[rl].loaded && LAPS[rl].file) loadLap(rl).then(function () { if (S.sec === 'data') renderAll(); }, function () {});
+  renderWeather(p);   // first: the long Gates editor used to push it off the screen
   renderGates(p);
   var s = D.session && typeof D.session === 'object' ? D.session : {}, rows = '';
   Object.keys(s).forEach(function (k) { var v = s[k]; if (v !== null && typeof v !== 'object') rows += '<dt>' + escHtml(k) + '</dt><dd>' + escHtml(v) + '</dd>'; });
   var c1 = el('div', 'card'); c1.innerHTML = '<h3>Session</h3><dl class="kv">' + rows + '</dl>'; p.appendChild(c1);
-  renderWeather(p);
   var c2 = el('div', 'card scroll-x'), h = '<h3>Data quality per lap</h3><table><tr><th>Lap</th><th class="num">GPS lost s</th><th class="num">IMU lost s</th><th class="num">Max RPM</th><th class="num">Over-rev s</th><th>Notes</th></tr>';
   LAPS.forEach(function (l) { h += '<tr><td>' + escHtml(l.label) + '</td><td class="num">' + (l.gps_lost_s || 0) + '</td><td class="num">' + (l.imu_lost_s || 0) + '</td><td class="num">' + (l.rpm_max != null ? l.rpm_max : '') + '</td><td class="num">' + (l.rpm_over_s != null ? l.rpm_over_s : '') + '</td><td style="text-align:left">' + escHtml(l.exclude_reason ? String(l.exclude_reason).slice(0, 60) : (l.gps_untrusted ? 'GPS untrusted' : '')) + '</td></tr>'; });
   c2.innerHTML = h + '</table>'; p.appendChild(c2);
@@ -2824,14 +2839,14 @@ function renderBenchmark(p) {
 }
 
 // ---- local weather per session (analysis/weather.py) ----
-function fmtWeatherLine(w) {
+function fmtWeatherLine(w, short) {   // short: one line per session in the Laps strip
   if (!w) return '';
   var parts = [];
   if (w.summary) parts.push(escHtml(w.summary));
   if (w.temp_f != null) parts.push(Math.round(w.temp_f) + '°F');
   if (w.rh_pct != null) parts.push(w.rh_pct + '% RH');
-  if (w.pressure_inhg != null) parts.push(w.pressure_inhg.toFixed(2) + '"');
-  if (w.density_alt_ft != null) parts.push('DA ' + w.density_alt_ft.toLocaleString() + ' ft' + (w.rho_pct != null ? ' (air ' + w.rho_pct.toFixed(1) + '% of std)' : ''));
+  if (w.pressure_inhg != null && !short) parts.push(w.pressure_inhg.toFixed(2) + '"');
+  if (w.density_alt_ft != null) parts.push('DA ' + w.density_alt_ft.toLocaleString() + ' ft' + (w.rho_pct != null && !short ? ' (air ' + w.rho_pct.toFixed(1) + '% of std)' : ''));
   if (w.wind_mph != null) parts.push('wind ' + Math.round(w.wind_mph) + ' mph' + (w.wind_dir ? ' ' + escHtml(w.wind_dir) : ''));
   if (w.precip_mm != null && w.precip_mm >= 0.1) parts.push(w.precip_mm.toFixed(1) + ' mm/h');
   return parts.join(' · ');
